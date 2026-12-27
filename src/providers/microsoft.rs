@@ -1,5 +1,5 @@
 use super::{calendar_enabled, fetch_parallel, DiscoveredCalendar, Job, SyncOutput};
-use crate::model::{find_meeting_url, Event, FetchRange, Meeting, NewEvent, Repeat, Scope, When};
+use crate::model::{find_meeting_url, Alarm, Event, FetchRange, Meeting, NewEvent, Repeat, Scope, When};
 use crate::net;
 use crate::oauth::{Session, MICROSOFT};
 use anyhow::Result;
@@ -64,6 +64,7 @@ pub fn create(job: &mut Job, ev: &NewEvent) -> Result<()> {
         body["end"] = json!({ "dateTime": end, "timeZone": zone });
         body["recurrence"] = recurrence(ev.repeat, ev.when.local_days().0, None);
     }
+    reminder(&ev.alarm, body.as_object_mut().expect("object"));
     let url = format!("{GRAPH}/me/calendars/{}/events", net::encode_segment(&ev.calendar_id));
     if ev.meeting == Meeting::Native {
         let mut with_teams = body.clone();
@@ -76,6 +77,25 @@ pub fn create(job: &mut Job, ev: &NewEvent) -> Result<()> {
     }
     session.send_json("POST", &url, &body)?;
     Ok(())
+}
+
+fn reminder(alarm: &Alarm, body: &mut serde_json::Map<String, Value>) {
+    match alarm {
+        Alarm::Unchanged => {}
+        Alarm::None => {
+            body.insert("isReminderOn".into(), json!(false));
+        }
+        Alarm::Before(m) => {
+            body.insert("isReminderOn".into(), json!(true));
+            body.insert("reminderMinutesBeforeStart".into(), json!(m));
+        }
+    }
+}
+
+fn reminder_if_changed(alarm: &Alarm, original: &Event, body: &mut serde_json::Map<String, Value>) {
+    if *alarm != Alarm::Unchanged && alarm.preview(&original.alarms) != original.alarms {
+        reminder(alarm, body);
+    }
 }
 
 fn local_times(w: &When) -> (String, String, String) {
@@ -132,6 +152,7 @@ pub fn update(job: &mut Job, event_id: &str, ev: &NewEvent, original: &Event, sc
         body.insert("end".into(), json!({ "dateTime": end, "timeZone": zone }));
         body.insert("recurrence".into(), recurrence(ev.repeat, ev.when.local_days().0, None));
     }
+    reminder_if_changed(&ev.alarm, original, &mut body);
     if body.is_empty() {
         return Ok(());
     }
@@ -207,6 +228,7 @@ fn update_series(job: &mut Job, series_id: &str, ev: &NewEvent, original: &Event
             body.insert("recurrence".into(), recurrence(r, first, master["recurrence"].get("range")));
         }
     }
+    reminder_if_changed(&ev.alarm, original, &mut body);
     if body.is_empty() {
         return Ok(());
     }
@@ -237,7 +259,7 @@ fn fetch_events(s: &mut Session, cal_id: &str, range: &FetchRange, account_id: &
         .append_pair("$top", "500")
         .append_pair(
             "$select",
-            "id,subject,start,end,isAllDay,location,webLink,onlineMeeting,isCancelled,responseStatus,bodyPreview,type,seriesMasterId",
+            "id,subject,start,end,isAllDay,location,webLink,onlineMeeting,isCancelled,responseStatus,bodyPreview,type,seriesMasterId,isReminderOn,reminderMinutesBeforeStart",
         );
 
     let mut events = Vec::new();
@@ -286,6 +308,10 @@ fn parse_event(it: &Value, account_id: &str, cal_id: &str) -> Option<Event> {
         recurrence_id: None,
         rrule: None,
         series_id: it["seriesMasterId"].as_str().map(str::to_owned),
+        alarms: match (it["isReminderOn"].as_bool(), it["reminderMinutesBeforeStart"].as_i64()) {
+            (Some(true), Some(m)) => vec![m],
+            _ => Vec::new(),
+        },
     })
 }
 

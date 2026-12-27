@@ -76,6 +76,18 @@ impl App {
                     ui.label(RichText::new(&cal.account).font(theme::font(12.0)).color(pal.dim));
                 });
             }
+            if !ev.alarms.is_empty() {
+                let all_day = ev.when.is_all_day();
+                let text = ev
+                    .alarms
+                    .iter()
+                    .map(|m| super::event_form::alarm_label(model::Alarm::Before(*m), all_day, lang, h24))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                row(ui, glyph::BELL, &mut |ui| {
+                    ui.add(egui::Label::new(RichText::new(&text).color(pal.text)).wrap());
+                });
+            }
             let location = ev.location.trim();
             if !location.is_empty() {
                 row(ui, glyph::LOCATION, &mut |ui| {

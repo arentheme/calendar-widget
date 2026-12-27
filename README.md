@@ -48,9 +48,14 @@ A fast, lightweight desktop agenda for Windows 11, inspired by the Windows
   other apps are kept as they are.
 * Click an event to see its details: time, calendar, location, description, Join and Open in browser.
 * **Create events.** Right-click a day (or use **+**, or `Ctrl+N`) to add an event with a title, start and end,
-  location, description, a repeat rule and an online meeting: Google Meet or Teams (created by the provider), a Jitsi room, or any link.
+  location, description, a repeat rule, a reminder and an online meeting: Google Meet or Teams (created by the provider), a Jitsi room, or any link.
 * **Reminders.** An optional Windows notification at the start of each event, or 5–30 minutes before.
   Click it to open the event. Its **Join** button opens the meeting.
+* **Event reminders from the calendar** (iCloud/CalDAV alarms, Google and Outlook reminders) are shown as
+  notifications too, e.g. "2 days before". They can be set when creating or editing an event, and are
+  saved in the calendar, so your phone reminds you as well.
+* **All-day events of the day:** the first time the widget runs on a new day (or when the day changes while
+  it runs), one notification lists today's all-day events, such as birthdays, holidays or vacations.
 * A **global shortcut** to show or hide the widget (default `Win+Alt+C`, configurable).
 * Optional: **clicking the taskbar clock opens this widget** instead of the Windows calendar flyout,
   on the monitor whose clock was clicked.

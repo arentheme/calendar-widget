@@ -366,6 +366,9 @@ impl App {
                         }
                     });
             });
+            reminders_changed |= ui.checkbox(&mut cfg.calendar_alarms, tr(lang, T::CalendarAlarms)).changed();
+            reminders_changed |= ui.checkbox(&mut cfg.all_day_notice, tr(lang, T::AllDayNotice)).changed();
+            ui.add_space(4.0);
             test_toast = ui.button(tr(lang, T::TestNotification)).clicked();
 
             section(ui, tr(lang, T::Meetings), &pal);
@@ -563,9 +566,9 @@ impl App {
                     id: String::new(),
                     title: "Calendar Widget".into(),
                     body: tr(lang, T::TestNotificationBody).into(),
-                    start: now,
                     end: now + Duration::minutes(30),
                     join_url: None,
+                    due: Vec::new(),
                 },
                 tr(lang, T::Join),
             );

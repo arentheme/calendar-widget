@@ -158,6 +158,7 @@ pub mod glyph {
     pub const CHECK: &str = "\u{E73E}";
     pub const LOCATION: &str = "\u{E707}";
     pub const CLOCK: &str = "\u{E823}";
+    pub const BELL: &str = "\u{EA8F}";
     pub const OPEN: &str = "\u{E8A7}";
     pub const COPY: &str = "\u{E8C8}";
     pub const EDIT: &str = "\u{E70F}";

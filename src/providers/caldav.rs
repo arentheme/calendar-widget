@@ -170,6 +170,9 @@ fn build_ics(uid: &str, ev: &NewEvent) -> String {
     if let Meeting::Link(url) = &ev.meeting {
         lines.push(format!("URL:{url}"));
     }
+    if let Some(m) = ev.alarm.minutes() {
+        lines.extend(ics_edit::alarm_lines(m));
+    }
     lines.push("END:VEVENT".into());
     lines.push("END:VCALENDAR".into());
     lines.iter().map(|l| ics_edit::fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n"

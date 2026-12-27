@@ -52,6 +52,7 @@ pub struct RawEvent {
     pub rdates: Vec<Prop>,
     pub exdates: Vec<Prop>,
     pub recurrence_id: Option<Prop>,
+    pub alarms: Vec<Prop>,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +66,7 @@ pub fn parse(text: &str) -> ParsedCalendar {
     let mut cal = ParsedCalendar::default();
     let mut stack: Vec<String> = Vec::new();
     let mut current: Option<RawEvent> = None;
+    let mut alarm: Option<(Option<Prop>, String)> = None;
 
     for line in unfold(text) {
         let Some(prop) = parse_line(&line) else { continue };
@@ -74,12 +76,22 @@ pub fn parse(text: &str) -> ParsedCalendar {
                 if comp == "VEVENT" && current.is_none() {
                     current = Some(RawEvent::default());
                 }
+                if comp == "VALARM" && current.is_some() {
+                    alarm = Some((None, String::new()));
+                }
                 stack.push(comp);
             }
             "END" => {
                 let comp = prop.value.trim().to_ascii_uppercase();
                 if let Some(pos) = stack.iter().rposition(|c| *c == comp) {
                     stack.truncate(pos);
+                }
+                if comp == "VALARM" {
+                    if let (Some((Some(trigger), action)), Some(ev)) = (alarm.take(), current.as_mut()) {
+                        if action != "NONE" && action != "EMAIL" {
+                            ev.alarms.push(trigger);
+                        }
+                    }
                 }
                 if comp == "VEVENT" {
                     if let Some(ev) = current.take() {
@@ -91,6 +103,15 @@ pub fn parse(text: &str) -> ParsedCalendar {
                 Some("VEVENT") => {
                     if let Some(ev) = current.as_mut() {
                         apply_prop(ev, prop);
+                    }
+                }
+                Some("VALARM") => {
+                    if let Some(a) = alarm.as_mut() {
+                        match prop.name.as_str() {
+                            "TRIGGER" => a.0 = Some(prop),
+                            "ACTION" => a.1 = prop.value.trim().to_ascii_uppercase(),
+                            _ => {}
+                        }
                     }
                 }
                 Some("VCALENDAR") => match prop.name.as_str() {
@@ -484,7 +505,36 @@ fn push_if_visible(
         recurrence_id,
         rrule: ev.rrule.clone(),
         series_id: None,
+        alarms: alarm_minutes(ev, start, dur),
     });
+}
+
+fn alarm_minutes(ev: &RawEvent, start: Moment, dur: Duration) -> Vec<i64> {
+    let begin = start.to_utc();
+    let mut out: Vec<i64> = ev
+        .alarms
+        .iter()
+        .filter_map(|t| {
+            let absolute = t.param("VALUE").is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"));
+            if absolute {
+                if ev.rrule.is_some() {
+                    return None;
+                }
+                let at = moment(t)?.to_utc();
+                if at.timestamp() < 946_684_800 {
+                    return None;
+                }
+                return Some((begin - at).num_minutes());
+            }
+            let offset = parse_duration(&t.value)?;
+            let from_end = t.param("RELATED").is_some_and(|v| v.eq_ignore_ascii_case("END"));
+            let offset = if from_end { offset + dur } else { offset };
+            Some(-offset.num_minutes())
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn occurrences(start: Moment, rule: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> anyhow::Result<Vec<Moment>> {

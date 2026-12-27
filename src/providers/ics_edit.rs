@@ -1,5 +1,5 @@
 use crate::ical::{self, Moment, Prop};
-use crate::model::{NewEvent, Repeat, When};
+use crate::model::{Alarm, NewEvent, Repeat, When};
 use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -203,6 +203,51 @@ fn write_fields(block: &mut Vec<String>, ev: &NewEvent, times: [String; 2]) {
         lines.push(format!("DESCRIPTION:{}", escape(&description)));
     }
     push(block, lines);
+    set_alarm(block, ev.alarm);
+}
+
+pub fn alarm_lines(minutes: i64) -> Vec<String> {
+    let sign = if minutes >= 0 { "-" } else { "" };
+    let m = minutes.abs();
+    let trigger = if m == 0 {
+        "PT0S".to_string()
+    } else if m % 1440 == 0 {
+        format!("P{}D", m / 1440)
+    } else {
+        format!("PT{}M", m)
+    };
+    vec![
+        "BEGIN:VALARM".into(),
+        "ACTION:DISPLAY".into(),
+        "DESCRIPTION:Reminder".into(),
+        format!("TRIGGER:{sign}{trigger}"),
+        "END:VALARM".into(),
+    ]
+}
+
+fn set_alarm(block: &mut Vec<String>, alarm: Alarm) {
+    if alarm == Alarm::Unchanged {
+        return;
+    }
+    let mut out = Vec::with_capacity(block.len());
+    let mut skipping = false;
+    for line in block.drain(..) {
+        let name = prop_name(&line);
+        let comp = value_of(&line).trim().to_ascii_uppercase();
+        if name == "BEGIN" && comp == "VALARM" {
+            skipping = true;
+        }
+        if !skipping {
+            out.push(line);
+        } else if name == "END" && comp == "VALARM" {
+            skipping = false;
+        }
+    }
+    *block = out;
+    if let Some(m) = alarm.minutes() {
+        let at = block.len().saturating_sub(1);
+        block.splice(at..at, alarm_lines(m));
+    }
 }
 
 pub fn edit(ics: &str, ev: &NewEvent, change: Change) -> Result<String> {

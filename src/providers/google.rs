@@ -1,10 +1,11 @@
 use super::{calendar_enabled, fetch_parallel, random_id, DiscoveredCalendar, Job, SyncOutput};
-use crate::model::{find_meeting_url, Event, FetchRange, Meeting, NewEvent, Repeat, Scope, When};
+use crate::model::{find_meeting_url, Alarm, Event, FetchRange, Meeting, NewEvent, Repeat, Scope, When};
 use crate::net;
 use crate::oauth::{Session, GOOGLE};
 use anyhow::Result;
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 const API: &str = "https://www.googleapis.com/calendar/v3";
 
@@ -15,11 +16,13 @@ pub fn sync(job: &mut Job) -> Result<SyncOutput> {
     let list = session.get_json(&format!("{API}/users/me/calendarList?maxResults=250"), &[])?;
     let mut label = None;
     let mut calendars = Vec::new();
+    let mut defaults: HashMap<String, Vec<i64>> = HashMap::new();
     for item in list["items"].as_array().into_iter().flatten() {
         let Some(id) = item["id"].as_str() else { continue };
         if item["primary"].as_bool() == Some(true) {
             label = Some(id.to_string());
         }
+        defaults.insert(id.to_string(), popup_minutes(&item["defaultReminders"]));
         let name = item["summaryOverride"].as_str().or(item["summary"].as_str()).unwrap_or(id);
         calendars.push(DiscoveredCalendar {
             id: id.to_string(),
@@ -37,7 +40,7 @@ pub fn sync(job: &mut Job) -> Result<SyncOutput> {
 
     let (account_id, range) = (job.account.id.clone(), job.range);
     let events = fetch_parallel(&agent, &GOOGLE, &job.google, &mut job.secret, &enabled, |s, cal| {
-        fetch_events(s, &cal.id, &range, &account_id)
+        fetch_events(s, &cal.id, &range, &account_id, defaults.get(&cal.id).map(Vec::as_slice).unwrap_or(&[]))
     })?;
     Ok(SyncOutput { label, calendars, events })
 }
@@ -67,6 +70,9 @@ pub fn create(job: &mut Job, ev: &NewEvent) -> Result<()> {
             body["end"]["timeZone"] = json!(tz);
         }
     }
+    if let Some(r) = reminders(ev.alarm) {
+        body["reminders"] = r;
+    }
     if ev.meeting == Meeting::Native {
         body["conferenceData"] = json!({
             "createRequest": { "requestId": random_id(), "conferenceSolutionKey": { "type": "hangoutsMeet" } }
@@ -87,6 +93,32 @@ fn google_time(w: &When, end: bool) -> Value {
             "date": null,
         }),
     }
+}
+
+fn reminders(alarm: Alarm) -> Option<Value> {
+    let overrides = match alarm {
+        Alarm::Unchanged => return None,
+        Alarm::None => json!([]),
+        Alarm::Before(m) => json!([{ "method": "popup", "minutes": m }]),
+    };
+    Some(json!({ "useDefault": false, "overrides": overrides }))
+}
+
+fn alarm_changed(alarm: Alarm, original: &Event) -> bool {
+    alarm != Alarm::Unchanged && alarm.preview(&original.alarms) != original.alarms
+}
+
+fn popup_minutes(list: &Value) -> Vec<i64> {
+    let mut out: Vec<i64> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["method"].as_str().unwrap_or("popup") == "popup")
+        .filter_map(|r| r["minutes"].as_i64())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn local_zone() -> String {
@@ -119,6 +151,9 @@ pub fn update(job: &mut Job, event_id: &str, ev: &NewEvent, original: &Event, sc
     }
     if let (true, Some(rule)) = (make_series, ev.repeat.rrule()) {
         body.insert("recurrence".into(), json!([format!("RRULE:{rule}")]));
+    }
+    if alarm_changed(ev.alarm, original) {
+        body.insert("reminders".into(), reminders(ev.alarm).unwrap_or_default());
     }
     if body.is_empty() {
         return Ok(());
@@ -195,6 +230,9 @@ fn update_series(job: &mut Job, series_id: &str, ev: &NewEvent, original: &Event
             body.insert("recurrence".into(), Value::Array(lines));
         }
     }
+    if alarm_changed(ev.alarm, original) {
+        body.insert("reminders".into(), reminders(ev.alarm).unwrap_or_default());
+    }
     if body.is_empty() {
         return Ok(());
     }
@@ -208,7 +246,7 @@ pub fn delete(job: &mut Job, event_id: &str, calendar_id: &str) -> Result<()> {
     session.delete(&format!("{API}/calendars/{}/events/{}", net::encode_segment(calendar_id), net::encode_segment(event_id)))
 }
 
-fn fetch_events(s: &mut Session, cal_id: &str, range: &FetchRange, account_id: &str) -> Result<Vec<Event>> {
+fn fetch_events(s: &mut Session, cal_id: &str, range: &FetchRange, account_id: &str, defaults: &[i64]) -> Result<Vec<Event>> {
     let mut events = Vec::new();
     let mut page: Option<String> = None;
     loop {
@@ -225,7 +263,7 @@ fn fetch_events(s: &mut Session, cal_id: &str, range: &FetchRange, account_id: &
         }
         let v = s.get_json(url.as_str(), &[])?;
         for item in v["items"].as_array().into_iter().flatten() {
-            if let Some(ev) = parse_event(item, account_id, cal_id) {
+            if let Some(ev) = parse_event(item, account_id, cal_id, defaults) {
                 events.push(ev);
             }
         }
@@ -237,7 +275,7 @@ fn fetch_events(s: &mut Session, cal_id: &str, range: &FetchRange, account_id: &
     Ok(events)
 }
 
-fn parse_event(it: &Value, account_id: &str, cal_id: &str) -> Option<Event> {
+fn parse_event(it: &Value, account_id: &str, cal_id: &str, defaults: &[i64]) -> Option<Event> {
     if it["status"] == "cancelled" {
         return None;
     }
@@ -261,6 +299,7 @@ fn parse_event(it: &Value, account_id: &str, cal_id: &str) -> Option<Event> {
         When::Timed { start, end }
     };
 
+    let all_day = when.is_all_day();
     let location = it["location"].as_str().unwrap_or("").to_string();
     let video = it["conferenceData"]["entryPoints"]
         .as_array()
@@ -287,6 +326,11 @@ fn parse_event(it: &Value, account_id: &str, cal_id: &str) -> Option<Event> {
         recurrence_id: None,
         rrule: None,
         series_id: it["recurringEventId"].as_str().map(str::to_owned),
+        alarms: if it["reminders"]["useDefault"].as_bool().unwrap_or(true) {
+            if all_day { Vec::new() } else { defaults.to_vec() }
+        } else {
+            popup_minutes(&it["reminders"]["overrides"])
+        },
     })
 }
 

@@ -1,8 +1,8 @@
 use super::widgets::{self, color_dot, fmt_minutes, primary_button};
 use super::{App, View};
 use crate::config::ProviderKind;
-use crate::i18n::{self, capitalize, tr, T};
-use crate::model::{local_midnight_utc, Event, Meeting, NewEvent, Repeat, Scope, When};
+use crate::i18n::{self, capitalize, tr, trf, T};
+use crate::model::{local_midnight_utc, Alarm, Event, Meeting, NewEvent, Repeat, Scope, When};
 use crate::providers::random_id;
 use crate::sync;
 use crate::theme::{self, glyph, CALENDAR_COLORS};
@@ -42,6 +42,8 @@ pub struct EventForm {
     pub meeting: MeetingChoice,
     pub custom_link: String,
     pub repeat: Repeat,
+    pub alarm: Alarm,
+    alarm_initial: Alarm,
     pub busy: bool,
     pub error: Option<String>,
     pub edit: Option<EditTarget>,
@@ -121,6 +123,8 @@ impl App {
                 (true, Scope::One) => Repeat::Unchanged,
                 (true, Scope::All) => ev.rrule.as_deref().map(Repeat::from_rrule).unwrap_or(Repeat::Unchanged),
             },
+            alarm: Alarm::from_alarms(&ev.alarms),
+            alarm_initial: Alarm::from_alarms(&ev.alarms),
             edit: Some(EditTarget {
                 account_id: ev.account_id.clone(),
                 calendar_id: ev.calendar_id.clone(),
@@ -225,7 +229,14 @@ impl App {
                 });
                 ui.add_space(8.0);
 
-                ui.checkbox(&mut f.all_day, tr(lang, T::AllDay));
+                if ui.checkbox(&mut f.all_day, tr(lang, T::AllDay)).changed() {
+                    let choices: &[i64] = if f.all_day { &Alarm::ALL_DAY } else { &Alarm::TIMED };
+                    if let Alarm::Before(m) = f.alarm {
+                        if !choices.contains(&m) {
+                            f.alarm = Alarm::None;
+                        }
+                    }
+                }
                 ui.add_space(4.0);
                 let before = (f.start_date, f.start_min);
                 egui::Grid::new("ev-when").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -269,6 +280,31 @@ impl App {
                         });
                     ui.add_space(8.0);
                 }
+
+                ui.label(RichText::new(tr(lang, T::Reminder)).font(theme::font(12.5)));
+                let all_day = f.all_day;
+                let name = |a: Alarm| alarm_label(a, all_day, lang, h24);
+                egui::ComboBox::from_id_salt("ev-alarm")
+                    .selected_text(name(f.alarm))
+                    .width(ui.available_width())
+                    .height(420.0)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        if f.alarm_initial == Alarm::Unchanged {
+                            ui.selectable_value(&mut f.alarm, Alarm::Unchanged, name(Alarm::Unchanged));
+                        }
+                        ui.selectable_value(&mut f.alarm, Alarm::None, name(Alarm::None));
+                        let choices: &[i64] = if all_day { &Alarm::ALL_DAY } else { &Alarm::TIMED };
+                        if let Alarm::Before(m) = f.alarm_initial {
+                            if !choices.contains(&m) {
+                                ui.selectable_value(&mut f.alarm, f.alarm_initial, name(f.alarm_initial));
+                            }
+                        }
+                        for &m in choices {
+                            ui.selectable_value(&mut f.alarm, Alarm::Before(m), name(Alarm::Before(m)));
+                        }
+                    });
+                ui.add_space(8.0);
 
                 widgets::text_field(ui, tr(lang, T::Location), &mut f.location, false);
 
@@ -401,6 +437,7 @@ impl App {
             when,
             meeting,
             repeat: f.repeat,
+            alarm: if f.edit.is_some() && f.alarm == f.alarm_initial { Alarm::Unchanged } else { f.alarm },
         };
         let Some(job) = self.job_for(&account_id) else { return };
         self.form.busy = true;
@@ -426,6 +463,34 @@ fn repeat_label(r: Repeat, start: NaiveDate, lang: i18n::Lang) -> String {
         Repeat::Yearly => format!("{} ({})", tr(lang, T::RepeatYearly), i18n::day_month(lang, start)),
         Repeat::Unchanged => tr(lang, T::RepeatKeep).to_string(),
     }
+}
+
+pub fn alarm_label(a: Alarm, all_day: bool, lang: i18n::Lang, h24: bool) -> String {
+    let m = match a {
+        Alarm::None => return tr(lang, T::ReminderNone).to_string(),
+        Alarm::Unchanged => return tr(lang, T::RepeatKeep).to_string(),
+        Alarm::Before(m) => m,
+    };
+    let span = |m: i64| {
+        if m % 10080 == 0 {
+            trf(lang, T::WeeksBefore, m / 10080)
+        } else if m % 1440 == 0 {
+            trf(lang, T::DaysBefore, m / 1440)
+        } else if m % 60 == 0 {
+            trf(lang, T::HoursBefore, m / 60)
+        } else {
+            trf(lang, T::MinBefore, m)
+        }
+    };
+    if !all_day {
+        return if m == 0 { tr(lang, T::AtStart).to_string() } else { span(m) };
+    }
+    if m <= 0 {
+        return fmt_minutes((-m).min(24 * 60 - 1) as u32, h24);
+    }
+    let days = (m + 1439) / 1440;
+    let at = (days * 1440 - m) as u32;
+    format!("{}, {}", span(days * 1440), fmt_minutes(at, h24))
 }
 
 fn local_instant(date: NaiveDate, minutes: u32) -> chrono::DateTime<Utc> {

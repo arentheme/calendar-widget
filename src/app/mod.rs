@@ -341,23 +341,79 @@ impl App {
     fn push_reminders(&self) {
         let now = Utc::now();
         let horizon = now + Duration::days(2);
+        let cfg = &self.store.config;
+        let today = Local::now().date_naive();
         let reminders = self
             .merged
             .iter()
-            .filter_map(|e| match e.when {
-                When::Timed { start, end } if end > now && start < horizon => Some(Reminder {
+            .filter_map(|e| {
+                let (start, end) = match e.when {
+                    When::Timed { start, end } => (start, end),
+                    When::AllDay { start, end } => (model::local_midnight_utc(start), model::local_midnight_utc(end)),
+                };
+                if end <= now {
+                    return None;
+                }
+                let mut due: Vec<DateTime<Utc>> = Vec::new();
+                if let (When::Timed { .. }, Some(m)) = (&e.when, cfg.notify_minutes) {
+                    due.push(start - Duration::minutes(m as i64));
+                }
+                if cfg.calendar_alarms {
+                    due.extend(e.alarm_instants());
+                }
+                due.retain(|d| *d > now - Duration::minutes(10) && *d < horizon);
+                due.sort_unstable();
+                due.dedup();
+                if due.is_empty() {
+                    return None;
+                }
+                let mut body = widgets::reminder_body(e, self.h24);
+                let day = e.when.local_days().0;
+                if day != today {
+                    let date = if day == today + Duration::days(1) {
+                        tr(self.lang, T::Tomorrow).to_string()
+                    } else {
+                        crate::i18n::capitalize(&crate::i18n::long_date(self.lang, day))
+                    };
+                    body = if body.is_empty() { date } else { format!("{date} · {body}") };
+                }
+                Some(Reminder {
                     id: e.id.clone(),
                     title: widgets::display_title(e, self.lang),
-                    body: widgets::reminder_body(e, self.h24),
-                    start,
+                    body,
                     end,
                     join_url: e.join_url.clone(),
-                }),
-                _ => None,
+                    due,
+                })
             })
             .collect();
-        let lead = self.store.config.notify_minutes.map(|m| Duration::minutes(m as i64));
-        self.notifier.update(reminders, lead, tr(self.lang, T::Join));
+        self.notifier.update(reminders, tr(self.lang, T::Join));
+    }
+
+    fn notice_all_day(&mut self) {
+        let today = Local::now().date_naive();
+        let cfg = &self.store.config;
+        if !cfg.all_day_notice || cfg.all_day_noticed == Some(today) || cfg.accounts.is_empty() {
+            return;
+        }
+        let events: Vec<&Event> =
+            self.day_index.get(&today).into_iter().flatten().map(|&i| &self.merged[i]).filter(|e| e.when.is_all_day()).collect();
+        let titles: Vec<String> = events.iter().map(|e| widgets::display_title(e, self.lang)).collect();
+        let id = match events[..] {
+            [e] => e.id.clone(),
+            _ => String::new(),
+        };
+        self.store.config.all_day_noticed = Some(today);
+        self.store.save_config();
+        if titles.is_empty() {
+            return;
+        }
+        let start = model::local_midnight_utc(today);
+        let title = format!("{} · {}", tr(self.lang, T::Today), crate::i18n::capitalize(&crate::i18n::long_date(self.lang, today)));
+        self.notifier.show_now(
+            Reminder { id, title, body: titles.join("\n"), end: start + Duration::days(1), join_url: None, due: Vec::new() },
+            tr(self.lang, T::Join),
+        );
     }
 
     fn job_for(&self, account_id: &str) -> Option<Job> {
@@ -512,6 +568,7 @@ impl App {
 
     fn handle_messages(&mut self) {
         let mut changed = false;
+        let mut notice = false;
         while let Ok(msg) = self.msg_rx.try_recv() {
             match msg {
                 Msg::SyncStarted => {
@@ -547,6 +604,7 @@ impl App {
                 }
                 Msg::SyncFinished => {
                     self.syncing = false;
+                    notice = true;
                     if self.round_ok {
                         self.last_sync = Some(Local::now());
                         Store::save_cache(&Cache { events: self.events.clone(), synced_at: self.last_sync });
@@ -713,6 +771,9 @@ impl App {
         }
         if changed {
             self.rebuild();
+        }
+        if notice {
+            self.notice_all_day();
         }
     }
 
@@ -931,6 +992,7 @@ impl eframe::App for App {
                 self.go_today();
             }
             self.push_reminders();
+            self.notice_all_day();
         }
 
         if !self.start_in_tray && !platform::is_window_visible(self.hwnd) {

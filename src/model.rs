@@ -89,6 +89,51 @@ pub struct Event {
     pub rrule: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alarms: Vec<i64>,
+}
+
+impl Event {
+    pub fn alarm_instants(&self) -> impl Iterator<Item = DateTime<Utc>> + '_ {
+        let start = self.when.sort_instant();
+        self.alarms.iter().map(move |m| start - Duration::minutes(*m))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Alarm {
+    #[default]
+    None,
+    Before(i64),
+    Unchanged,
+}
+
+impl Alarm {
+    pub const TIMED: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080];
+    pub const ALL_DAY: [i64; 3] = [900, 2340, 9540];
+
+    pub fn from_alarms(alarms: &[i64]) -> Alarm {
+        match alarms {
+            [] => Alarm::None,
+            [m] => Alarm::Before(*m),
+            _ => Alarm::Unchanged,
+        }
+    }
+
+    pub fn minutes(self) -> Option<i64> {
+        match self {
+            Alarm::Before(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn preview(self, current: &[i64]) -> Vec<i64> {
+        match self {
+            Alarm::None => Vec::new(),
+            Alarm::Before(m) => vec![m],
+            Alarm::Unchanged => current.to_vec(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +225,7 @@ pub struct NewEvent {
     pub when: When,
     pub meeting: Meeting,
     pub repeat: Repeat,
+    pub alarm: Alarm,
 }
 
 impl NewEvent {
@@ -201,6 +247,7 @@ impl NewEvent {
             recurrence_id: None,
             rrule: self.repeat.rrule().map(str::to_owned),
             series_id: None,
+            alarms: self.alarm.preview(&[]),
         }
     }
 

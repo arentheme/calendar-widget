@@ -15,13 +15,13 @@ pub struct Reminder {
     pub id: String,
     pub title: String,
     pub body: String,
-    pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub join_url: Option<String>,
+    pub due: Vec<DateTime<Utc>>,
 }
 
 enum Cmd {
-    Update { reminders: Vec<Reminder>, lead: Option<Duration>, join_label: String },
+    Update { reminders: Vec<Reminder>, join_label: String },
     Show(Reminder, String),
 }
 
@@ -41,7 +41,6 @@ impl Notifier {
                 }
                 register_app();
                 let mut reminders: Vec<Reminder> = Vec::new();
-                let mut lead: Option<Duration> = None;
                 let mut join_label = String::from("Join");
                 let mut notified: HashSet<(String, i64)> = HashSet::new();
                 let mut alive: VecDeque<ToastNotification> = VecDeque::new();
@@ -49,13 +48,12 @@ impl Notifier {
                 loop {
                     let now = Utc::now();
                     let mut next = now + Duration::seconds(60);
-                    if let Some(lead) = lead {
-                        for r in &reminders {
-                            let key = (r.id.clone(), r.start.timestamp());
+                    for r in &reminders {
+                        for &due in &r.due {
+                            let key = (r.id.clone(), due.timestamp());
                             if notified.contains(&key) {
                                 continue;
                             }
-                            let due = r.start - lead;
                             if due <= now {
                                 if now < r.end && now - due < Duration::minutes(10) {
                                     match show(r, &join_label, on_open.clone()) {
@@ -74,9 +72,8 @@ impl Notifier {
                     }
                     let wait = (next - Utc::now()).to_std().unwrap_or(std::time::Duration::from_millis(200));
                     match rx.recv_timeout(wait) {
-                        Ok(Cmd::Update { reminders: r, lead: l, join_label: j }) => {
+                        Ok(Cmd::Update { reminders: r, join_label: j }) => {
                             reminders = r;
-                            lead = l;
                             join_label = j;
                         }
                         Ok(Cmd::Show(r, j)) => {
@@ -94,8 +91,8 @@ impl Notifier {
         Self { tx }
     }
 
-    pub fn update(&self, reminders: Vec<Reminder>, lead: Option<Duration>, join_label: &str) {
-        let _ = self.tx.send(Cmd::Update { reminders, lead, join_label: join_label.to_string() });
+    pub fn update(&self, reminders: Vec<Reminder>, join_label: &str) {
+        let _ = self.tx.send(Cmd::Update { reminders, join_label: join_label.to_string() });
     }
 
     pub fn show_now(&self, reminder: Reminder, join_label: &str) {
